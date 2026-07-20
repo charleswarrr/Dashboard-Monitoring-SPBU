@@ -1576,73 +1576,13 @@ def clear_form_state():
     for key in FORM_DEFAULTS:
         st.session_state.pop(key, None)
 
-    # Menghapus seluruh foto kamera dari session
-    for camera_id in st.session_state.get(
-        "camera_ids",
-        []
-    ):
-        st.session_state.pop(
-            f"foto_camera_{camera_id}",
-            None
-        )
-
     # Menghapus file uploader
     st.session_state.pop("lampiran", None)
-
-    # Mengembalikan kamera menjadi satu slot
-    st.session_state["camera_ids"] = [0]
-    st.session_state["next_camera_id"] = 1
 
     st.session_state.pop(
         "editing_draft_code",
         None
     )
-
-def tambah_kamera():
-    """Menambah satu slot kamera baru."""
-    camera_ids = list(
-        st.session_state.get("camera_ids", [0])
-    )
-
-    next_id = st.session_state.get(
-        "next_camera_id",
-        1
-    )
-
-    camera_ids.append(next_id)
-
-    st.session_state["camera_ids"] = camera_ids
-    st.session_state["next_camera_id"] = next_id + 1
-
-def hapus_kamera(camera_id):
-    """Menghapus satu slot kamera beserta fotonya."""
-    camera_ids = list(
-        st.session_state.get("camera_ids", [0])
-    )
-
-    if camera_id in camera_ids:
-        camera_ids.remove(camera_id)
-
-    # Hapus isi foto pada kamera tersebut
-    st.session_state.pop(
-        f"foto_camera_{camera_id}",
-        None
-    )
-
-    # Minimal tetap menyediakan satu slot kamera
-    if not camera_ids:
-        next_id = st.session_state.get(
-            "next_camera_id",
-            1
-        )
-
-        camera_ids = [next_id]
-
-        st.session_state["next_camera_id"] = (
-            next_id + 1
-        )
-
-    st.session_state["camera_ids"] = camera_ids
 
 def collect_form_data():
     return {
@@ -2802,16 +2742,6 @@ if menu == "Rekomendasi SPBU":
 
     ensure_form_state()
 
-    st.session_state.setdefault(
-        "camera_ids",
-        [0]
-    )
-
-    st.session_state.setdefault(
-        "next_camera_id",
-        1
-    )
-
     # =============================================
     # FORM
     # =============================================
@@ -3116,48 +3046,8 @@ if menu == "Rekomendasi SPBU":
                             caption=file.name,
                             width=300
                         )
-            
-            st.markdown("#### Ambil Foto Langsung")
 
-            # Menampung semua foto yang akan disimpan
             foto_kamera_list = []
-
-            for nomor, camera_id in enumerate(
-                st.session_state["camera_ids"],
-                start=1
-            ):
-                col_camera, col_delete, col_empty = st.columns(
-                    [3, 1, 3]
-                )
-
-                with col_camera:
-                    foto = st.camera_input(
-                        f"Ambil Foto {nomor}",
-                        key=f"foto_camera_{camera_id}",
-                        width="stretch"
-                    )
-
-                    if foto is not None:
-                        foto_kamera_list.append(foto)
-                
-                with col_delete:
-                    st.write("")
-                    st.write("")
-
-                    st.form_submit_button(
-                        f"🗑️ Hapus Foto {nomor}",
-                        key=f"hapus_foto_{camera_id}",
-                        on_click=hapus_kamera,
-                        args=(camera_id,),
-                        width="stretch"
-                    )
-
-            st.form_submit_button(
-                "➕ Tambah Foto Lain",
-                key="tambah_foto_lain",
-                on_click=tambah_kamera,
-                width="content"
-            )
 
         # =========================================
         # TOMBOL
@@ -3239,10 +3129,6 @@ if menu == "Rekomendasi SPBU":
 
                 if lampiran:
                     files_to_save.extend(lampiran)
-
-                files_to_save.extend(
-                    foto_kamera_list
-                )
 
                 saved_attachments = (
                     save_uploaded_files(
