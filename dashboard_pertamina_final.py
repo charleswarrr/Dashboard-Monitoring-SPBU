@@ -10,6 +10,7 @@ from io import BytesIO
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from supabase import create_client
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -939,6 +940,18 @@ def style_plotly(fig, mode="light"):
 
 DB_PATH = "database_spbu.db"
 
+# =========================================================
+# SUPABASE
+# =========================================================
+
+SUPABASE_URL = st.secrets["SUPABASE_URL"]
+SUPABASE_SECRET_KEY = st.secrets["SUPABASE_SECRET_KEY"]
+
+supabase = create_client(
+    SUPABASE_URL,
+    SUPABASE_SECRET_KEY
+)
+
 PRODUCTS = {
     "bio_solar": "Bio Solar",
     "pertalite": "Pertalite",
@@ -1162,7 +1175,7 @@ UPLOAD_FOLDER.mkdir(
 # =========================================================
 
 def save_uploaded_files(uploaded_files):
-    """Menyimpan file unggahan dan mengembalikan daftar lokasi file."""
+    """Menyimpan file ke Supabase Storage dan mengembalikan lokasi file."""
     saved_paths = []
 
     if not uploaded_files:
@@ -1171,17 +1184,22 @@ def save_uploaded_files(uploaded_files):
     for uploaded_file in uploaded_files:
         extension = Path(uploaded_file.name).suffix.lower()
 
-        # Nama acak supaya file dengan nama sama tidak saling menimpa
         safe_filename = f"{uuid4().hex}{extension}"
-        file_path = UPLOAD_FOLDER / safe_filename
 
-        with open(file_path, "wb") as output_file:
-            output_file.write(uploaded_file.getbuffer())
+        file_bytes = uploaded_file.getvalue()
+
+        supabase.storage.from_("uploads").upload(
+            safe_filename,
+            file_bytes,
+            {
+                "content-type": uploaded_file.type
+            }
+        )
 
         saved_paths.append(
             {
                 "nama_asli": uploaded_file.name,
-                "lokasi": str(file_path),
+                "lokasi": safe_filename,
                 "tipe": uploaded_file.type,
             }
         )
@@ -1301,20 +1319,14 @@ def init_db():
     conn.close()
 
 def insert_data(data):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-
-    columns = ", ".join(data.keys())
-    placeholders = ", ".join(["?"] * len(data))
-    values = list(data.values())
-
-    cursor.execute(
-        f"INSERT INTO submissions ({columns}) VALUES ({placeholders})",
-        values
+    response = (
+        supabase
+        .table("submissions")
+        .insert(data)
+        .execute()
     )
 
-    conn.commit()
-    conn.close()
+    return response 
 
 def update_penilaian_spbu(
     submission_id,
@@ -1324,56 +1336,34 @@ def update_penilaian_spbu(
     rating_kepuasan_mitra,
     saran_spbu_ke_mitra
 ):
-    """
-    Menambahkan penilaian dari SPBU
-    ke data rekomendasi yang sudah tersimpan.
-    """
+    data = {
+        "rating_abh": rating_abh,
+        "rating_bur": rating_bur,
+        "rating_admin_tac": rating_admin_tac,
+        "rating_kepuasan_mitra": rating_kepuasan_mitra,
+        "saran_spbu_ke_mitra": saran_spbu_ke_mitra
+    }
 
-    conn = sqlite3.connect(DB_PATH)
+    response = (
+        supabase
+        .table("submissions")
+        .update(data)
+        .eq("id", submission_id)
+        .execute()
+    )
 
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            UPDATE submissions
-            SET
-                rating_abh = ?,
-                rating_bur = ?,
-                rating_admin_tac = ?,
-                rating_kepuasan_mitra = ?,
-                saran_spbu_ke_mitra = ?
-            WHERE id = ?
-            """,
-            (
-                rating_abh,
-                rating_bur,
-                rating_admin_tac,
-                rating_kepuasan_mitra,
-                saran_spbu_ke_mitra,
-                submission_id
-            )
-        )
-
-        if cursor.rowcount == 0:
-            raise ValueError(
-                "Data rekomendasi tidak ditemukan."
-            )
-
-        conn.commit()
-
-    except Exception:
-        conn.rollback()
-        raise
-
-    finally:
-        conn.close()
+    return response
 
 def load_data():
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query("SELECT * FROM submissions ORDER BY id DESC", conn)
-    conn.close()
-    return df
+    response = (
+        supabase
+        .table("submissions")
+        .select("*")
+        .order("id", desc=True)
+        .execute()
+    )
+
+    return pd.DataFrame(response.data)
 
 # =========================================================
 # DATABASE DRAFT
@@ -1469,94 +1459,69 @@ def save_draft(data, draft_code=None):
             data_to_save["tanggal_audit"].isoformat()
         )
 
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    saved_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    cursor.execute(
-        """
-        INSERT INTO drafts (
-            draft_code,
-            saved_at,
-            data_json
-        )
-        VALUES (?, ?, ?)
+    draft_data = {
+        "draft_code": draft_code,
+        "saved_at": saved_at,
+        "data_json": json.dumps(data_to_save)
+    }
 
-        ON CONFLICT(draft_code)
-        DO UPDATE SET
-            saved_at = excluded.saved_at,
-            data_json = excluded.data_json
-        """,
-        (
-            draft_code,
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            json.dumps(data_to_save)
+    response = (
+        supabase
+        .table("drafts")
+        .upsert(
+            draft_data,
+            on_conflict="draft_code"
         )
+        .execute()
     )
-
-    conn.commit()
-    conn.close()
 
     return draft_code
 
 
 def load_draft(draft_code):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        SELECT data_json
-        FROM drafts
-        WHERE UPPER(draft_code) = UPPER(?)
-        """,
-        (draft_code.strip(),)
+    response = (
+        supabase
+        .table("drafts")
+        .select("*")
+        .eq("draft_code", draft_code)
+        .limit(1)
+        .execute()
     )
 
-    result = cursor.fetchone()
-    conn.close()
-
-    if not result:
+    if not response.data:
         return None
 
-    data = json.loads(result[0])
+    row = response.data[0]
 
-    if data.get("tanggal_audit"):
-        try:
-            data["tanggal_audit"] = datetime.strptime(
-                data["tanggal_audit"],
-                "%Y-%m-%d"
-            ).date()
-        except ValueError:
-            data["tanggal_audit"] = date.today()
-
-    return data
+    try:
+        return json.loads(row["data_json"])
+    except Exception:
+        return None
 
 
 def delete_draft(draft_code):
-    if not draft_code:
-        return
-
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "DELETE FROM drafts WHERE draft_code = ?",
-        (draft_code,)
+    response = (
+        supabase
+        .table("drafts")
+        .delete()
+        .eq("draft_code", draft_code)
+        .execute()
     )
 
-    conn.commit()
-    conn.close()
+    return response
 
 
 def count_drafts():
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    response = (
+        supabase
+        .table("drafts")
+        .select("draft_code", count="exact")
+        .execute()
+    )
 
-    cursor.execute("SELECT COUNT(*) FROM drafts")
-    result = cursor.fetchone()[0]
-
-    conn.close()
-    return result
+    return response.count or 0
 
 
 def ensure_form_state():
@@ -1652,60 +1617,46 @@ def collect_form_data():
     }
 
 def reset_data():
-    """
-    Menghapus:
-    1. Seluruh data final
-    2. Seluruh draft
-    3. Urutan ID submissions
-    4. Seluruh file lampiran di folder uploads
-    """
+    # Hapus seluruh submissions
+    (
+        supabase
+        .table("submissions")
+        .delete()
+        .neq("id", 0)
+        .execute()
+    )
 
-    conn = sqlite3.connect(DB_PATH)
+    # Hapus seluruh drafts
+    (
+        supabase
+        .table("drafts")
+        .delete()
+        .neq("draft_code", "")
+        .execute()
+    )
 
-    try:
-        # Hapus seluruh data final
-        conn.execute(
-            "DELETE FROM submissions"
-        )
+    # Hapus seluruh file dari Storage
+    files = (
+        supabase
+        .storage
+        .from_("uploads")
+        .list()
+    )
 
-        # Hapus seluruh draft
-        conn.execute(
-            "DELETE FROM drafts"
-        )
+    if files:
+        file_names = [
+            file["name"]
+            for file in files
+            if file.get("name")
+        ]
 
-        # Mengulang nomor ID submissions dari awal
-        conn.execute(
-            """
-            DELETE FROM sqlite_sequence
-            WHERE name = ?
-            """,
-            ("submissions",)
-        )
-
-        conn.commit()
-
-    except Exception:
-        conn.rollback()
-        raise
-
-    finally:
-        conn.close()
-
-    # Hapus seluruh file lampiran
-    if UPLOAD_FOLDER.exists():
-        for file_path in UPLOAD_FOLDER.iterdir():
-            if file_path.is_file():
-                try:
-                    file_path.unlink()
-
-                except FileNotFoundError:
-                    pass
-
-                except PermissionError as error:
-                    raise RuntimeError(
-                        f"File '{file_path.name}' tidak dapat "
-                        "dihapus karena sedang digunakan."
-                    ) from error
+        if file_names:
+            (
+                supabase
+                .storage
+                .from_("uploads")
+                .remove(file_names)
+            )
 
 
 # =========================================================
@@ -1918,37 +1869,41 @@ def draw_attachment_pages(
             )
             continue
 
-        file_path = Path(location)
-
-        # Mengarahkan path relatif dari folder script
-        if not file_path.is_absolute():
-            file_path = BASE_DIR / file_path
-
-        extension = file_path.suffix.lower()
+        extension = Path(location).suffix.lower()
 
         is_image = (
             mime_type.startswith("image/")
             or extension in {".jpg", ".jpeg", ".png"}
         )
 
-        if is_image and file_path.is_file():
-            image_files.append(
-                {
-                    "nama": original_name,
-                    "path": file_path
-                }
-            )
-        else:
-            status = (
-                "File tersedia"
-                if file_path.is_file()
-                else "File tidak ditemukan"
-            )
+        if is_image:
+            try:
+                file_bytes = (
+                    supabase
+                    .storage
+                    .from_("uploads")
+                    .download(location)
+                )
 
+                image_files.append(
+                    {
+                        "nama": original_name,
+                        "bytes": file_bytes
+                    }
+                )
+
+            except Exception:
+                non_image_files.append(
+                    {
+                        "nama": original_name,
+                        "status": "File tidak dapat diambil dari Storage"
+                    }
+                )
+        else:
             non_image_files.append(
                 {
                     "nama": original_name,
-                    "status": status
+                    "status": "File tersimpan di Storage"
                 }
             )
 
@@ -2052,7 +2007,7 @@ def draw_attachment_pages(
 
             try:
                 image = ImageReader(
-                    str(attachment["path"])
+                    BytesIO(attachment["bytes"])
                 )
 
                 image_width, image_height = (
@@ -3021,12 +2976,12 @@ if menu == "Rekomendasi SPBU":
             )
 
         # =========================================
-        # TAB 6: SPBU MENILAI MITRA
+        # TAB 6: LAMPIRAN
         # =========================================
 
         with tab6:
             st.markdown(
-                "### I. Lampiran"
+                "### I. Lampiran Dokumen"
             )
 
             lampiran = st.file_uploader(

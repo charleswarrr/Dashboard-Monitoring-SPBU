@@ -1,0 +1,6 @@
+.streamlit/secrets.toml
+database_spbu.db
+uploads/
+__pycache__/
+drafts.xlsx
+submissions.xlsx
